@@ -145,7 +145,9 @@ export class TriadsService {
 
 	async getHint(getHintDto: GetHintDto) {
 		const candidates = await this.getGameplayCandidates(getHintDto.cues, getHintDto)
-		const matchedTriad = candidates.find((triad) => this.containsCueSet(getHintDto.cues, triad.cues))
+		const matchedTriads = candidates.filter((triad) => this.containsCueSet(getHintDto.cues, triad.cues))
+		const preferredCue = getHintDto.preferredCue
+		const matchedTriad = matchedTriads.find((triad) => preferredCue && triad.cues.some((cue) => this.cuesMatch(cue, preferredCue))) ?? matchedTriads[0]
 		const indices = matchedTriad ? this.matchCueIndices(getHintDto.cues, matchedTriad.cues) : null
 		const hint = indices?.map((index) => getHintDto.cues[index]) ?? null
 		const keyword = matchedTriad?.keyword.trim()

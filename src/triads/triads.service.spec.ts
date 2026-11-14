@@ -213,6 +213,12 @@ describe('TriadsService', () => {
 			expect((await service.getHint({ cues })).hint).toEqual(['-PUSH', 'PUSH-', 'PANIC'])
 		})
 
+		it('prefers a valid hint triad containing the selected cue', async () => {
+			prismaService.triad.findMany.mockResolvedValue([button, port])
+			const result = await service.getHint({ cues: [...button.cues, ...port.cues], preferredCue: 'AIR' })
+			expect(result.hint).toEqual(['AUTHORITY', 'AIR', 'WINE'])
+		})
+
 		it('does not use one visible cue twice in a hint', async () => {
 			prismaService.triad.findMany.mockResolvedValue([{ ...button, cues: ['PUSH', 'PUSH', 'PANIC'], fullPhrases: [] }])
 			expect((await service.getHint({ cues: ['PUSH-', 'PANIC', 'OTHER'] })).hint).toBeNull()

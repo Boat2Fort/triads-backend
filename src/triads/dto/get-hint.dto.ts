@@ -14,4 +14,8 @@ export class GetHintDto extends GameContextDto {
 	@IsString()
 	@IsOptional()
 	with?: 'KEYWORD_LENGTH' | 'FIRST_LETTER'
+
+	@IsString()
+	@IsOptional()
+	preferredCue?: string
 }
