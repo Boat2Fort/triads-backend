@@ -10,14 +10,14 @@ import { TriadsDailyService } from './triads-daily.service'
 export class TriadsDailyController {
 	constructor(private readonly triadsDailyService: TriadsDailyService) {}
 
-	@Post('magazine/visit')
-	recordMagazineVisit(@Headers('x-anonymous-id') anonymousId: string | undefined) {
-		return this.triadsDailyService.recordMagazineVisit(anonymousId)
+	@Post('visit')
+	recordSiteVisit(@Headers('x-anonymous-id') anonymousId: string | undefined) {
+		return this.triadsDailyService.recordSiteVisit(anonymousId)
 	}
 
-	@Get('magazine/report')
-	getMagazineReport() {
-		return this.triadsDailyService.getMagazineReport()
+	@Get('visitor-report')
+	getVisitorReport() {
+		return this.triadsDailyService.getVisitorReport()
 	}
 
 	@Get('today')

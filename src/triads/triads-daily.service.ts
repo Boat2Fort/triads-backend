@@ -23,27 +23,65 @@ export class TriadsDailyService {
 		return [...triad1, ...triad2, ...triad3].sort(() => Math.random() - 0.5)
 	}
 
-	async recordMagazineVisit(anonymousId: string | undefined) {
+	async recordSiteVisit(anonymousId: string | undefined) {
 		this.validateAnonymousId(anonymousId)
-		await this.prismaService.$executeRaw`INSERT INTO "magazine_visits" ("anonymousId") VALUES (${anonymousId}) ON CONFLICT ("anonymousId") DO NOTHING`
+		await this.prismaService.$executeRaw`INSERT INTO "site_visits" ("anonymousId") VALUES (${anonymousId}) ON CONFLICT ("anonymousId") DO NOTHING`
 		return { recorded: true }
 	}
 
-	async getMagazineReport() {
-		const [row] = await this.prismaService.$queryRaw<Array<{ visitors: bigint; players: bigint; completed: bigint; returned: bigint }>>`
-			WITH first_attempts AS (
-				SELECT DISTINCT ON ("anonymousId") "anonymousId", "puzzleDate", "createdAt", status
+	/** Visitor report for the Daily site; terms are defined in GLOSSARY.md. */
+	async getVisitorReport(now: Date = new Date()) {
+		const todayYmd = getEasternYmd(now)
+		const [row] = await this.prismaService.$queryRaw<
+			Array<{
+				trackingStart: Date | null
+				visitors: bigint
+				newPlayers: bigint
+				completedFirst: bigint
+				played2: bigint
+				played5: bigint
+				played10: bigint
+				activeEligible: bigint
+				stillActive: bigint
+			}>
+		>`
+			WITH tracking AS (
+				SELECT "startedAt" FROM visit_tracking WHERE id = 1
+			), first_attempts AS (
+				SELECT DISTINCT ON ("anonymousId") "anonymousId", "createdAt", status
 				FROM daily_triad_attempts ORDER BY "anonymousId", "puzzleDate", "createdAt"
-			), ad_players AS (
-				SELECT f.* FROM first_attempts f JOIN magazine_visits v ON v."anonymousId" = f."anonymousId"
-				WHERE v."createdAt" <= f."createdAt"
+			), new_players AS (
+				SELECT f.status, COUNT(*) AS days, MIN(a."puzzleDate") AS first_date, MAX(a."puzzleDate") AS last_date
+				FROM first_attempts f JOIN daily_triad_attempts a ON a."anonymousId" = f."anonymousId"
+				WHERE f."createdAt" >= (SELECT "startedAt" FROM tracking)
+				GROUP BY f."anonymousId", f.status
 			)
-			SELECT (SELECT COUNT(*) FROM magazine_visits) AS visitors,
-				COUNT(*) AS players,
-				COUNT(*) FILTER (WHERE p.status IN ('WON', 'LOST')) AS completed,
-				COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM daily_triad_attempts later WHERE later."anonymousId" = p."anonymousId" AND later."puzzleDate" > p."puzzleDate")) AS returned
-			FROM ad_players p`
-		return { visitors: Number(row.visitors), players: Number(row.players), completed: Number(row.completed), returned: Number(row.returned) }
+			SELECT (SELECT "startedAt" FROM tracking) AS "trackingStart",
+				(SELECT COUNT(*) FROM site_visits v
+					WHERE v."createdAt" >= (SELECT "startedAt" FROM tracking)
+					AND NOT EXISTS (SELECT 1 FROM daily_triad_attempts a WHERE a."anonymousId" = v."anonymousId" AND a."createdAt" < v."createdAt")
+					AND NOT EXISTS (SELECT 1 FROM daily_classic_extra_usage c WHERE c."anonymousId" = v."anonymousId"
+						AND c."puzzleDate" < (v."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York')::date)
+				) AS visitors,
+				COUNT(*) AS "newPlayers",
+				COUNT(*) FILTER (WHERE status IN ('WON', 'LOST')) AS "completedFirst",
+				COUNT(*) FILTER (WHERE days >= 2) AS played2,
+				COUNT(*) FILTER (WHERE days >= 5) AS played5,
+				COUNT(*) FILTER (WHERE days >= 10) AS played10,
+				COUNT(*) FILTER (WHERE first_date <= ${todayYmd}::date - 7) AS "activeEligible",
+				COUNT(*) FILTER (WHERE first_date <= ${todayYmd}::date - 7 AND last_date > ${todayYmd}::date - 7) AS "stillActive"
+			FROM new_players`
+		return {
+			trackingStart: row.trackingStart?.toISOString() ?? null,
+			visitors: Number(row.visitors),
+			newPlayers: Number(row.newPlayers),
+			completedFirst: Number(row.completedFirst),
+			played2: Number(row.played2),
+			played5: Number(row.played5),
+			played10: Number(row.played10),
+			activeEligible: Number(row.activeEligible),
+			stillActive: Number(row.stillActive),
+		}
 	}
 
 	async getDailyCues(anonymousId: string) {

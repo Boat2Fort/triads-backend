@@ -95,9 +95,16 @@ model DailyClassicExtraUsage {
   @@map("daily_classic_extra_usage")
 }
 
-model MagazineVisit {
+model SiteVisit {
   anonymousId String   @id
   createdAt   DateTime @default(now())
 
-  @@map("magazine_visits")
+  @@map("site_visits")
+}
+
+model VisitTracking {
+  id        Int      @id @default(1)
+  startedAt DateTime @default(now())
+
+  @@map("visit_tracking")
 }
