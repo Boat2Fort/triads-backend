@@ -13,12 +13,20 @@ PREVIOUS="$APP_DIR/.deploy-previous"
 APP_NAME="triads-backend"
 ITEMS=(dist node_modules prisma package.json ecosystem.config.js)
 
-# Non-interactive SSH shells skip ~/.bashrc, so load nvm by hand if Node came from it.
+# Non-interactive SSH shells skip ~/.bashrc, so set up PATH by hand:
+# nvm for Node, and pnpm's global bin (where pm2 is installed with `pnpm add -g`).
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 # shellcheck disable=SC1091
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+export PNPM_HOME="${PNPM_HOME:-$HOME/.local/share/pnpm}"
+[ -d "$PNPM_HOME" ] && export PATH="$PNPM_HOME:$PATH"
 
 log() { echo "[deploy] $*"; }
+
+# Fail before touching anything if a tool is missing.
+for tool in node pm2 rsync curl; do
+	command -v "$tool" >/dev/null || { log "ERROR: '$tool' not found on PATH ($PATH)"; exit 1; }
+done
 
 cd "$APP_DIR"
 [ -f .env ] || { log "ERROR: $APP_DIR/.env is missing; the server owns it, create it once."; exit 1; }
@@ -84,26 +92,35 @@ if [ -f "$APP_DIR/dist/src/main.js" ] && [ -d "$APP_DIR/node_modules" ]; then
 	HAVE_PREVIOUS=1
 fi
 
-# 3. Overwrite in place and restart.
+rollback() {
+	trap - ERR
+	set +e
+	if [ "$HAVE_PREVIOUS" = 1 ]; then
+		log "Rolling back to previous copy (database migrations are NOT reverted)"
+		sync_items "$PREVIOUS" "$APP_DIR"
+		restart_app
+		if healthy; then log "Rollback is healthy"; else log "ERROR: rollback is not healthy either"; fi
+	else
+		log "No previous copy to roll back to"
+	fi
+	exit 1
+}
+
+# 3. Overwrite in place and restart. From here on, ANY failing command rolls back.
+set -o errtrace
+trap 'log "ERROR: a step failed after the swap (line $LINENO)"; rollback' ERR
 log "Installing new bundle in $APP_DIR"
 sync_items "$INCOMING" "$APP_DIR"
 restart_app
 
 # 4. Health check; roll back on failure.
 if healthy; then
+	trap - ERR
 	log "Healthy on port $PORT"
-	pm2 status "$APP_NAME"
+	pm2 status "$APP_NAME" || true
 	exit 0
 fi
 
 log "ERROR: health check failed on http://127.0.0.1:$PORT/docs"
 pm2 logs "$APP_NAME" --lines 50 --nostream || true
-if [ "$HAVE_PREVIOUS" = 1 ]; then
-	log "Rolling back to previous copy (database migrations are NOT reverted)"
-	sync_items "$PREVIOUS" "$APP_DIR"
-	restart_app
-	healthy && log "Rollback is healthy" || log "ERROR: rollback is not healthy either"
-else
-	log "No previous copy to roll back to"
-fi
-exit 1
+rollback
