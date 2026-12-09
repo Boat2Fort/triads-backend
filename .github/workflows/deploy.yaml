@@ -1,0 +1,90 @@
+name: Deploy backend
+
+# Builds on GitHub's machines and ships a ready-to-run bundle to the VPS.
+# The VPS never runs pnpm install or a build (that is what used to crash it).
+# Why: the old self-hosted runner built on the VPS and ran it out of memory.
+
+on:
+    workflow_dispatch:
+    push:
+        branches:
+            - main
+
+concurrency:
+    group: deploy-backend
+    cancel-in-progress: false
+
+jobs:
+    deploy:
+        runs-on: ubuntu-latest
+        environment: production
+        timeout-minutes: 20
+        env:
+            DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+            DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+            DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+            BACKEND_DIR: ${{ vars.BACKEND_DIR }}
+
+        steps:
+            - name: Check deploy settings
+              run: |
+                  for v in DEPLOY_HOST DEPLOY_USER BACKEND_DIR; do
+                    [ -n "${!v}" ] || { echo "::error::GitHub variable $v is not set"; exit 1; }
+                  done
+
+            - name: Checkout code
+              uses: actions/checkout@v4
+
+            - name: Setup pnpm
+              uses: pnpm/action-setup@v4
+              with:
+                  version: 10 # the repo keeps pnpm settings in package.json, which newer pnpm (12) ignores
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+                  cache: pnpm
+
+            - name: Install dependencies
+              run: pnpm install --frozen-lockfile
+
+            - name: Build
+              run: |
+                  pnpm exec prisma generate
+                  pnpm build
+                  test -f dist/src/main.js
+
+            # A self-contained folder: production node_modules (flat, no symlinks),
+            # the generated Prisma client, and the Prisma CLI for migrations.
+            - name: Assemble bundle
+              run: |
+                  mkdir bundle
+                  cp -r dist prisma scripts package.json pnpm-lock.yaml ecosystem.config.js bundle/
+                  cd bundle
+                  npm pkg delete scripts.prepare   # husky is a dev tool
+                  pnpm install --prod --frozen-lockfile --config.node-linker=hoisted
+                  pnpm exec prisma generate
+                  rm pnpm-lock.yaml
+                  du -sh .
+
+            - name: Configure SSH
+              run: |
+                  install -m 700 -d ~/.ssh
+                  echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+                  chmod 600 ~/.ssh/deploy_key
+                  echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+                  {
+                    echo "Host deploy"
+                    echo "  HostName $DEPLOY_HOST"
+                    echo "  User $DEPLOY_USER"
+                    echo "  Port $DEPLOY_PORT"
+                    echo "  IdentityFile ~/.ssh/deploy_key"
+                    echo "  IdentitiesOnly yes"
+                  } > ~/.ssh/config
+
+            - name: Upload bundle
+              run: rsync -az --delete bundle/ "deploy:$BACKEND_DIR/.deploy-incoming/"
+
+            - name: Migrate, swap and restart
+              run: ssh deploy "bash '$BACKEND_DIR/.deploy-incoming/scripts/deploy-remote.sh' '$BACKEND_DIR'"
